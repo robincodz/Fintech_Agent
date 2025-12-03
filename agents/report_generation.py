@@ -10,7 +10,6 @@ Requirements: 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8
 """
 
 import os
-import time
 from typing import List, Dict
 from datetime import datetime
 from dotenv import load_dotenv
@@ -19,6 +18,7 @@ import google.generativeai as genai
 from config.prompts import REPORT_GENERATION_PROMPT
 from config.fintech_config import MAX_RETRIES, BACKOFF_FACTOR
 from workflow import FintechAgentState
+from utils import log_error, retry_with_backoff, increment_retry_count
 
 # Load environment variables
 load_dotenv()
@@ -68,12 +68,12 @@ def report_generation_agent(state: FintechAgentState) -> FintechAgentState:
     # Initialize Gemini API client
     api_key = os.getenv('GOOGLE_API_KEY')
     if not api_key:
-        errors.append({
-            'timestamp': time.time(),
-            'agent': 'report_generation',
-            'error': 'GOOGLE_API_KEY not found in environment',
-            'context': {}
-        })
+        error_entry = log_error(
+            ValueError('GOOGLE_API_KEY not found in environment'),
+            context={},
+            agent_name='report_generation'
+        )
+        errors.append(error_entry)
         state['errors'] = errors
         # Generate fallback report
         state['report'] = _generate_fallback_report(
@@ -82,7 +82,7 @@ def report_generation_agent(state: FintechAgentState) -> FintechAgentState:
         return state
     
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel('gemini-2.0-flash-exp')
+    model = genai.GenerativeModel('gemini-2.5-flash')
     
     # Format data for prompt
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -103,63 +103,55 @@ def report_generation_agent(state: FintechAgentState) -> FintechAgentState:
         timestamp=timestamp
     )
     
+    # Define the API call function for retry logic
+    def call_gemini_api():
+        response = model.generate_content(prompt)
+        report_text = response.text.strip()
+        
+        # Remove markdown code blocks if present
+        if report_text.startswith('```markdown'):
+            report_text = report_text[11:]
+        elif report_text.startswith('```'):
+            report_text = report_text[3:]
+        if report_text.endswith('```'):
+            report_text = report_text[:-3]
+        
+        report_text = report_text.strip()
+        
+        # Validate report has required sections
+        if not _validate_report_structure(report_text):
+            raise ValueError("Generated report failed validation")
+        
+        return report_text
+    
+    # Callback to increment retry count
+    def on_retry_callback(attempt: int, error: Exception):
+        increment_retry_count(state)
+    
     # Retry logic for API calls
-    for attempt in range(MAX_RETRIES):
-        try:
-            # Call Gemini API to generate report
-            response = model.generate_content(prompt)
-            report_text = response.text.strip()
-            
-            # Remove markdown code blocks if present
-            if report_text.startswith('```markdown'):
-                report_text = report_text[11:]
-            elif report_text.startswith('```'):
-                report_text = report_text[3:]
-            if report_text.endswith('```'):
-                report_text = report_text[:-3]
-            
-            report_text = report_text.strip()
-            
-            # Validate report has required sections
-            if _validate_report_structure(report_text):
-                state['report'] = report_text
-                break
-            else:
-                # Report structure invalid, retry or use fallback
-                if attempt < MAX_RETRIES - 1:
-                    wait_time = BACKOFF_FACTOR ** attempt
-                    time.sleep(wait_time)
-                    state['retry_count'] = state.get('retry_count', 0) + 1
-                else:
-                    # Use fallback report generation
-                    errors.append({
-                        'timestamp': time.time(),
-                        'agent': 'report_generation',
-                        'error': 'Generated report failed validation',
-                        'context': {'attempt': attempt + 1}
-                    })
-                    state['report'] = _generate_fallback_report(
-                        extracted_intel, critical_alerts, action_items, structured_query, category, jurisdictions
-                    )
-            
-        except Exception as e:
-            error_msg = f"Report generation error: {str(e)}"
-            if attempt < MAX_RETRIES - 1:
-                # Retry with exponential backoff
-                wait_time = BACKOFF_FACTOR ** attempt
-                time.sleep(wait_time)
-                state['retry_count'] = state.get('retry_count', 0) + 1
-            else:
-                # Final attempt failed, use fallback
-                errors.append({
-                    'timestamp': time.time(),
-                    'agent': 'report_generation',
-                    'error': error_msg,
-                    'context': {'attempt': attempt + 1}
-                })
-                state['report'] = _generate_fallback_report(
-                    extracted_intel, critical_alerts, action_items, structured_query, category, jurisdictions
-                )
+    try:
+        # Use retry_with_backoff for API calls
+        retry_func = retry_with_backoff(
+            call_gemini_api,
+            max_retries=MAX_RETRIES,
+            backoff_factor=BACKOFF_FACTOR,
+            exceptions=(ValueError, Exception),
+            on_retry=on_retry_callback
+        )
+        
+        state['report'] = retry_func()
+        
+    except Exception as e:
+        # Final attempt failed, use fallback
+        error_entry = log_error(
+            e,
+            context={'error': 'Report generation failed'},
+            agent_name='report_generation'
+        )
+        errors.append(error_entry)
+        state['report'] = _generate_fallback_report(
+            extracted_intel, critical_alerts, action_items, structured_query, category, jurisdictions
+        )
     
     state['errors'] = errors
     return state

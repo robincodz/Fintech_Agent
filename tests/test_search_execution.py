@@ -146,7 +146,10 @@ def test_missing_api_credentials():
         # Should handle missing credentials gracefully (Requirement 3.4)
         assert len(result['errors']) > 0, "Should record error for missing credentials"
         assert result['raw_search_results'] == [], "Should return empty results when credentials missing"
-        assert 'Search Execution Error' in result['errors'][0], "Error message should indicate search execution error"
+        # Check for error in the structured error format
+        error_entry = result['errors'][0]
+        assert isinstance(error_entry, dict), "Error should be a dictionary"
+        assert 'error_message' in error_entry or 'error' in error_entry, "Error should have error_message or error field"
         
         print("✓ Missing API credentials test passed")
         

@@ -10,11 +10,12 @@ Requirements: 5.1, 5.2, 5.3, 5.4, 5.5
 
 import os
 import json
-import time
 from typing import List, Dict, Optional
 from workflow import FintechAgentState
 from utils.content_fetcher import ContentFetcher
+from utils import log_error, retry_with_backoff, increment_retry_count
 from config.prompts import CONTENT_EXTRACTION_PROMPT
+from config.fintech_config import MAX_RETRIES, BACKOFF_FACTOR
 from dotenv import load_dotenv
 import google.generativeai as genai
 
@@ -55,14 +56,18 @@ def content_extraction_agent(state: FintechAgentState) -> FintechAgentState:
     # Initialize Gemini API
     api_key = os.getenv('GOOGLE_API_KEY')
     if not api_key:
-        error_msg = "Content Extraction Error: GOOGLE_API_KEY environment variable not set"
-        errors.append(error_msg)
+        error_entry = log_error(
+            ValueError('GOOGLE_API_KEY environment variable not set'),
+            context={},
+            agent_name='content_extraction'
+        )
+        errors.append(error_entry)
         state['errors'] = errors
         state['extracted_intel'] = []
         return state
     
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel('gemini-2.0-flash-exp')
+    model = genai.GenerativeModel('gemini-2.5-flash')
     
     # Initialize content fetcher
     fetcher = ContentFetcher()
@@ -85,8 +90,12 @@ def content_extraction_agent(state: FintechAgentState) -> FintechAgentState:
             
             if not content or not content.get('text'):
                 # Content fetching failed, log and continue (Requirement 5.4)
-                error_msg = f"Content extraction failed for URL: {url}"
-                errors.append(error_msg)
+                error_entry = log_error(
+                    ValueError('Content extraction failed - no text extracted'),
+                    context={'url': url},
+                    agent_name='content_extraction'
+                )
+                errors.append(error_entry)
                 continue
             
             article_text = content['text']
@@ -101,7 +110,8 @@ def content_extraction_agent(state: FintechAgentState) -> FintechAgentState:
                 model=model,
                 title=title,
                 url=url,
-                article_text=article_text
+                article_text=article_text,
+                state=state
             )
             
             if intelligence:
@@ -114,17 +124,22 @@ def content_extraction_agent(state: FintechAgentState) -> FintechAgentState:
                 extracted_intel.append(intelligence)
             else:
                 # Intelligence extraction failed, log and continue (Requirement 5.4)
-                error_msg = f"Intelligence extraction failed for URL: {url}"
-                errors.append(error_msg)
+                error_entry = log_error(
+                    ValueError('Intelligence extraction failed'),
+                    context={'url': url},
+                    agent_name='content_extraction'
+                )
+                errors.append(error_entry)
                 continue
-            
-            # Small delay to avoid rate limiting
-            time.sleep(0.5)
             
         except Exception as e:
             # Handle extraction failures gracefully and continue (Requirement 5.4)
-            error_msg = f"Content extraction error for URL '{url}': {str(e)}"
-            errors.append(error_msg)
+            error_entry = log_error(
+                e,
+                context={'url': url, 'error': 'Content extraction error'},
+                agent_name='content_extraction'
+            )
+            errors.append(error_entry)
             continue
     
     # Update state with extracted intelligence (Requirement 5.5)
@@ -138,7 +153,8 @@ def _extract_intelligence_with_gemini(
     model,
     title: str,
     url: str,
-    article_text: str
+    article_text: str,
+    state: Dict
 ) -> Optional[Dict]:
     """
     Extract structured intelligence from article text using Gemini API.
@@ -148,78 +164,74 @@ def _extract_intelligence_with_gemini(
         title: Article title
         url: Article URL
         article_text: Extracted article text
+        state: Current workflow state for retry tracking
         
     Returns:
         Dictionary with structured intelligence fields or None if extraction fails
         
     Requirements: 5.3, 5.5
     """
+    # Format prompt with article information
+    prompt = CONTENT_EXTRACTION_PROMPT.format(
+        title=title,
+        url=url,
+        article_text=article_text
+    )
+    
+    # Define the API call function for retry logic
+    def call_gemini_api():
+        response = model.generate_content(prompt)
+        
+        # Extract text from response
+        response_text = response.text.strip()
+        
+        # Parse JSON response
+        # Remove markdown code blocks if present
+        if response_text.startswith('```json'):
+            response_text = response_text[7:]
+        if response_text.startswith('```'):
+            response_text = response_text[3:]
+        if response_text.endswith('```'):
+            response_text = response_text[:-3]
+        
+        response_text = response_text.strip()
+        
+        # Parse JSON
+        intelligence = json.loads(response_text)
+        
+        # Validate required fields exist
+        required_fields = [
+            'regulatory_body', 'jurisdiction', 'effective_date',
+            'compliance_deadline', 'entities_affected', 'key_requirements',
+            'penalties', 'operational_changes', 'cost_implications',
+            'related_regulations'
+        ]
+        
+        # Ensure all fields exist (use None/empty for missing)
+        for field in required_fields:
+            if field not in intelligence:
+                if field in ['entities_affected', 'key_requirements', 'operational_changes', 'related_regulations']:
+                    intelligence[field] = []
+                else:
+                    intelligence[field] = None
+        
+        return intelligence
+    
+    # Callback to increment retry count
+    def on_retry_callback(attempt: int, error: Exception):
+        increment_retry_count(state)
+    
     try:
-        # Format prompt with article information
-        prompt = CONTENT_EXTRACTION_PROMPT.format(
-            title=title,
-            url=url,
-            article_text=article_text
+        # Use retry_with_backoff for API calls
+        retry_func = retry_with_backoff(
+            call_gemini_api,
+            max_retries=MAX_RETRIES,
+            backoff_factor=BACKOFF_FACTOR,
+            exceptions=(json.JSONDecodeError, Exception),
+            on_retry=on_retry_callback
         )
         
-        # Call Gemini API with retry logic
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                response = model.generate_content(prompt)
-                
-                # Extract text from response
-                response_text = response.text.strip()
-                
-                # Parse JSON response
-                # Remove markdown code blocks if present
-                if response_text.startswith('```json'):
-                    response_text = response_text[7:]
-                if response_text.startswith('```'):
-                    response_text = response_text[3:]
-                if response_text.endswith('```'):
-                    response_text = response_text[:-3]
-                
-                response_text = response_text.strip()
-                
-                # Parse JSON
-                intelligence = json.loads(response_text)
-                
-                # Validate required fields exist
-                required_fields = [
-                    'regulatory_body', 'jurisdiction', 'effective_date',
-                    'compliance_deadline', 'entities_affected', 'key_requirements',
-                    'penalties', 'operational_changes', 'cost_implications',
-                    'related_regulations'
-                ]
-                
-                # Ensure all fields exist (use None/empty for missing)
-                for field in required_fields:
-                    if field not in intelligence:
-                        if field in ['entities_affected', 'key_requirements', 'operational_changes', 'related_regulations']:
-                            intelligence[field] = []
-                        else:
-                            intelligence[field] = None
-                
-                return intelligence
-                
-            except json.JSONDecodeError:
-                # JSON parsing failed, retry
-                if attempt < max_retries - 1:
-                    time.sleep(1)
-                    continue
-                else:
-                    return None
-                    
-            except Exception as e:
-                # API call failed, retry
-                if attempt < max_retries - 1:
-                    time.sleep(2 ** attempt)  # Exponential backoff
-                    continue
-                else:
-                    return None
-        
-        return None
+        return retry_func()
         
     except Exception:
         return None

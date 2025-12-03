@@ -257,63 +257,43 @@
   - **Property 21: Markdown format validity**
   - **Validates: Requirements 7.8**
 
-- [ ] 13. Implement Fact-Checking Agent
-  - Create agents/fact_checking.py
-  - Implement fact_checking_agent function
-  - Call Gemini API with verification prompt
-  - Verify dates (effective dates, publication dates)
-  - Confirm regulatory body names and jurisdictions against source content
-  - Cross-reference facts across multiple sources
-  - Flag conflicting information in issues_found
-  - Flag unverified claims from single sources
-  - Calculate confidence score (0-1) based on source quality and issues
-  - Set needs_human_review to true if confidence < 0.7 OR critical_alerts present
-  - Update state with verified_report, confidence_score, issues_found, needs_human_review
-  - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7_
+- [x] 13. Implement Email Delivery Agent
 
-- [ ]* 13.1 Write property test for conflict detection
-  - **Property 22: Conflict detection**
-  - **Validates: Requirements 8.4**
 
-- [ ]* 13.2 Write property test for single-source flagging
-  - **Property 23: Single-source flagging**
-  - **Validates: Requirements 8.5**
 
-- [ ]* 13.3 Write property test for confidence score bounds
-  - **Property 24: Confidence score bounds**
-  - **Validates: Requirements 8.6**
 
-- [ ]* 13.4 Write property test for human review trigger
-  - **Property 25: Human review trigger**
-  - **Validates: Requirements 8.7**
 
-- [ ] 14. Implement Email Delivery Agent
   - Create utils/email_sender.py with SendGrid API wrapper
   - Create agents/email_delivery.py
   - Implement email_delivery_agent function
   - Format report for email (HTML and plain text)
   - Create subject line with category and current date
   - Include executive summary, critical alerts count, action items, full report text
-  - Add footer with confidence score, source count, Tier-1 source count
+  - Add footer with source count and Tier-1 source count
   - Send email via SendGrid API
   - Handle delivery errors and log outcome
   - Set email_sent to true on success
   - Update state with email_sent
   - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6_
 
-- [ ]* 14.1 Write property test for email format completeness
+- [ ]* 13.1 Write property test for email format completeness
   - **Property 26: Email format completeness**
   - **Validates: Requirements 9.3, 9.4**
 
-- [ ]* 14.2 Write property test for email subject format
+- [ ]* 13.2 Write property test for email subject format
   - **Property 27: Email subject format**
   - **Validates: Requirements 9.2**
 
-- [ ]* 14.3 Write property test for delivery status tracking
+- [ ]* 13.3 Write property test for delivery status tracking
   - **Property 28: Delivery status tracking**
   - **Validates: Requirements 9.6**
 
-- [ ] 15. Implement error handling and logging
+- [x] 14. Implement error handling and logging
+
+
+
+
+
   - Create utils/__init__.py with error logging utilities
   - Implement log_error function that logs with timestamp and context
   - Implement retry_with_backoff function with exponential backoff
@@ -322,50 +302,54 @@
   - Implement retry limit enforcement (max 3 retries)
   - _Requirements: 10.1, 10.2, 10.3, 10.4, 10.5_
 
-- [ ]* 15.1 Write property test for error logging completeness
+- [ ]* 14.1 Write property test for error logging completeness
   - **Property 29: Error logging completeness**
   - **Validates: Requirements 10.1**
 
-- [ ]* 15.2 Write property test for retry limit enforcement
+- [ ]* 14.2 Write property test for retry limit enforcement
   - **Property 30: Retry limit enforcement**
   - **Validates: Requirements 10.3**
+-
 
-- [ ] 16. Implement LangGraph workflow orchestration
+- [x] 15. Implement LangGraph workflow orchestration
+
+
+
+
   - Complete workflow.py with LangGraph StateGraph setup
   - Add all agent nodes to workflow
   - Add edges connecting agents in sequence
   - Add conditional edge for should_search_more (source_prioritization -> search_strategy or content_extraction)
-  - Add conditional edge for needs_human_review (fact_checking -> email_delivery)
-  - Implement needs_human_review decision function
+  - Connect report_generation directly to email_delivery (no fact-checking step)
   - Set entry point to query_understanding
   - Set exit point after email_delivery
   - Compile workflow
   - _Requirements: 12.2, 12.3_
 
-- [ ]* 16.1 Write property test for state persistence
+- [ ]* 15.1 Write property test for state persistence
   - **Property 34: State persistence**
   - **Validates: Requirements 12.4**
 
-- [ ] 17. Implement terminal interface
+- [x] 16. Implement terminal interface
+
+
+
+
+
   - Create main.py with terminal CLI
   - Display welcome message on startup
   - Prompt user for query input in loop
   - Display processing message when query submitted
   - Run LangGraph workflow with user query
-  - Display confidence score and recipient email on completion
-  - Display warning message if needs_human_review is true
+  - Display completion message with recipient email
   - Handle "quit" command to exit gracefully
-  - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5_
+  - _Requirements: 11.1, 11.2, 11.3, 11.5_
 
-- [ ]* 17.1 Write property test for workflow completion display
+- [ ]* 16.1 Write property test for workflow completion display
   - **Property 31: Workflow completion display**
   - **Validates: Requirements 11.3**
 
-- [ ]* 17.2 Write property test for human review warning display
-  - **Property 32: Human review warning display**
-  - **Validates: Requirements 11.4**
-
-- [ ] 18. Create test infrastructure
+- [ ] 17. Create test infrastructure
   - Create tests/__init__.py
   - Create tests/property_tests/__init__.py
   - Create tests/unit/__init__.py
@@ -374,7 +358,7 @@
   - Create pytest.ini configuration file
   - _Requirements: All testing requirements_
 
-- [ ] 19. Create documentation
+- [ ] 18. Create documentation
   - Create README.md with project overview, setup instructions, and usage examples
   - Document API key setup process (Gemini, Custom Search, Gmail)
   - Document configuration options in .env
@@ -382,7 +366,7 @@
   - Document rate limits and daily capacity
   - _Requirements: All requirements_
 
-- [ ] 20. Final checkpoint - Ensure all tests pass
+- [ ] 19. Final checkpoint - Ensure all tests pass
   - Run all property-based tests
   - Run all unit tests
   - Verify test coverage

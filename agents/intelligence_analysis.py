@@ -11,11 +11,12 @@ Requirements: 6.1, 6.2, 6.3, 6.4, 6.5
 
 import os
 import json
-import time
 from typing import List, Dict, Optional
 from datetime import datetime
 from workflow import FintechAgentState
 from config.prompts import INTELLIGENCE_ANALYSIS_PROMPT
+from config.fintech_config import MAX_RETRIES, BACKOFF_FACTOR
+from utils import log_error, retry_with_backoff, increment_retry_count
 from dotenv import load_dotenv
 import google.generativeai as genai
 
@@ -58,15 +59,19 @@ def intelligence_analysis_agent(state: FintechAgentState) -> FintechAgentState:
     # Initialize Gemini API
     api_key = os.getenv('GOOGLE_API_KEY')
     if not api_key:
-        error_msg = "Intelligence Analysis Error: GOOGLE_API_KEY environment variable not set"
-        errors.append(error_msg)
+        error_entry = log_error(
+            ValueError('GOOGLE_API_KEY environment variable not set'),
+            context={},
+            agent_name='intelligence_analysis'
+        )
+        errors.append(error_entry)
         state['errors'] = errors
         state['critical_alerts'] = []
         state['action_items'] = []
         return state
     
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel('gemini-2.0-flash-exp')
+    model = genai.GenerativeModel('gemini-2.5-flash')
     
     try:
         # Format extracted intelligence for analysis
@@ -80,7 +85,7 @@ def intelligence_analysis_agent(state: FintechAgentState) -> FintechAgentState:
         )
         
         # Call Gemini API with retry logic (Requirements 6.1, 6.2, 6.3, 6.4)
-        analysis_result = _analyze_with_gemini(model, prompt)
+        analysis_result = _analyze_with_gemini(model, prompt, state)
         
         if analysis_result:
             # Extract critical alerts and action items (Requirement 6.5)
@@ -95,8 +100,12 @@ def intelligence_analysis_agent(state: FintechAgentState) -> FintechAgentState:
             state['action_items'] = action_items
         else:
             # Analysis failed, use fallback logic
-            error_msg = "Intelligence analysis with Gemini failed, using fallback logic"
-            errors.append(error_msg)
+            error_entry = log_error(
+                ValueError('Intelligence analysis with Gemini failed'),
+                context={'error': 'Using fallback logic'},
+                agent_name='intelligence_analysis'
+            )
+            errors.append(error_entry)
             
             # Fallback: Extract basic alerts from intelligence data
             fallback_alerts, fallback_actions = _fallback_analysis(extracted_intel)
@@ -105,8 +114,12 @@ def intelligence_analysis_agent(state: FintechAgentState) -> FintechAgentState:
         
     except Exception as e:
         # Handle analysis errors gracefully
-        error_msg = f"Intelligence analysis error: {str(e)}"
-        errors.append(error_msg)
+        error_entry = log_error(
+            e,
+            context={'error': 'Intelligence analysis error'},
+            agent_name='intelligence_analysis'
+        )
+        errors.append(error_entry)
         
         # Use fallback analysis
         fallback_alerts, fallback_actions = _fallback_analysis(extracted_intel)
@@ -150,66 +163,61 @@ def _format_intelligence_for_analysis(extracted_intel: List[Dict]) -> str:
     return '\n'.join(summary_parts)
 
 
-def _analyze_with_gemini(model, prompt: str) -> Optional[Dict]:
+def _analyze_with_gemini(model, prompt: str, state: Dict) -> Optional[Dict]:
     """
     Analyze intelligence using Gemini API with retry logic.
     
     Args:
         model: Gemini model instance
         prompt: Formatted analysis prompt
+        state: Current workflow state for retry tracking
         
     Returns:
         Dictionary with critical_alerts and action_items or None if analysis fails
     """
-    max_retries = 3
+    # Define the API call function for retry logic
+    def call_gemini_api():
+        response = model.generate_content(prompt)
+        response_text = response.text.strip()
+        
+        # Parse JSON response
+        # Remove markdown code blocks if present
+        if response_text.startswith('```json'):
+            response_text = response_text[7:]
+        if response_text.startswith('```'):
+            response_text = response_text[3:]
+        if response_text.endswith('```'):
+            response_text = response_text[:-3]
+        
+        response_text = response_text.strip()
+        
+        # Parse JSON
+        analysis = json.loads(response_text)
+        
+        # Validate structure
+        if 'critical_alerts' not in analysis or 'action_items' not in analysis:
+            raise ValueError("Invalid analysis structure")
+        
+        return analysis
     
-    for attempt in range(max_retries):
-        try:
-            response = model.generate_content(prompt)
-            response_text = response.text.strip()
-            
-            # Parse JSON response
-            # Remove markdown code blocks if present
-            if response_text.startswith('```json'):
-                response_text = response_text[7:]
-            if response_text.startswith('```'):
-                response_text = response_text[3:]
-            if response_text.endswith('```'):
-                response_text = response_text[:-3]
-            
-            response_text = response_text.strip()
-            
-            # Parse JSON
-            analysis = json.loads(response_text)
-            
-            # Validate structure
-            if 'critical_alerts' in analysis and 'action_items' in analysis:
-                return analysis
-            else:
-                # Invalid structure, retry
-                if attempt < max_retries - 1:
-                    time.sleep(1)
-                    continue
-                else:
-                    return None
-            
-        except json.JSONDecodeError:
-            # JSON parsing failed, retry
-            if attempt < max_retries - 1:
-                time.sleep(1)
-                continue
-            else:
-                return None
-                
-        except Exception as e:
-            # API call failed, retry with exponential backoff
-            if attempt < max_retries - 1:
-                time.sleep(2 ** attempt)
-                continue
-            else:
-                return None
+    # Callback to increment retry count
+    def on_retry_callback(attempt: int, error: Exception):
+        increment_retry_count(state)
     
-    return None
+    try:
+        # Use retry_with_backoff for API calls
+        retry_func = retry_with_backoff(
+            call_gemini_api,
+            max_retries=MAX_RETRIES,
+            backoff_factor=BACKOFF_FACTOR,
+            exceptions=(json.JSONDecodeError, ValueError, Exception),
+            on_retry=on_retry_callback
+        )
+        
+        return retry_func()
+        
+    except Exception:
+        return None
 
 
 def _validate_critical_alerts(alerts: List[Dict]) -> List[Dict]:

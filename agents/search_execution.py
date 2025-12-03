@@ -11,6 +11,7 @@ Requirements: 3.1, 3.2, 3.3, 3.4, 3.5
 from typing import List, Dict, Set
 from workflow import FintechAgentState
 from utils.google_search import GoogleSearchClient
+from utils import log_error
 from config.fintech_config import RESULTS_PER_QUERY
 
 
@@ -48,8 +49,12 @@ def search_execution_agent(state: FintechAgentState) -> FintechAgentState:
         search_client = GoogleSearchClient()
     except ValueError as e:
         # API credentials not configured
-        error_msg = f"Search Execution Error: {str(e)}"
-        errors.append(error_msg)
+        error_entry = log_error(
+            e,
+            context={'error': 'Search API credentials not configured'},
+            agent_name='search_execution'
+        )
+        errors.append(error_entry)
         state['errors'] = errors
         state['raw_search_results'] = []
         return state
@@ -84,8 +89,12 @@ def search_execution_agent(state: FintechAgentState) -> FintechAgentState:
             
         except Exception as e:
             # Handle API errors gracefully and continue (Requirement 3.4)
-            error_msg = f"Search execution failed for query '{query}': {str(e)}"
-            errors.append(error_msg)
+            error_entry = log_error(
+                e,
+                context={'query': query, 'error': 'Search execution failed'},
+                agent_name='search_execution'
+            )
+            errors.append(error_entry)
             # Continue with remaining queries
             continue
     
